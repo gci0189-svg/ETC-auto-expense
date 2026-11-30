@@ -61,7 +61,8 @@ def save_persistent_state():
         os.makedirs(STATE_DIR, exist_ok=True)
         config = {}
         for k in ['mileage_allowance','selected_sheet','mileage_manual',
-                  'tolls_parking_amount','mileage_distance','fuel_amount','fuel_tax']:
+                  'tolls_parking_amount','mileage_distance','fuel_amount','fuel_tax',
+                  'telecom_amount']:
             config[k] = st.session_state.get(k)
         for i in range(1, 11):
             config[f"inv_t{i}"] = st.session_state.get(f"inv_t{i}", 0)
@@ -143,6 +144,9 @@ for i in range(1, 11):
         st.session_state[f"inv_t{i}"] = 0
     if f"inv_x{i}" not in st.session_state:
         st.session_state[f"inv_x{i}"] = 0
+
+if "telecom_amount" not in st.session_state:
+    st.session_state["telecom_amount"] = 1200
 
 invoice_rows = []
 mileage_input = 0
@@ -911,32 +915,47 @@ with col_fuel:
         st.session_state.mileage_distance = 0
 
     st.markdown('<div class="section-title">📋 Concur 快速填寫對照表</div>', unsafe_allow_html=True)
-    st.markdown(f"""
-    <div style="background:#F2F6FA;border-left:5px solid #1F4E79;padding:15px;border-radius:6px;margin-bottom:1.5rem;">
-      <p style="margin:0 0 10px 0;font-weight:700;color:#1F4E79;font-size:0.95rem;">💡 複製上月申報單後，僅需更新以下 3 筆動態欄位：</p>
-      <table style="width:100%;border-collapse:collapse;font-size:0.9rem;">
-        <tr style="border-bottom:1px solid #e0e0e0;">
-          <td style="padding:8px 0;font-weight:600;color:#333;">1. Personal Car Mileage</td>
-          <td style="text-align:right;padding:8px 0;font-weight:700;color:#C00000;font-size:1.15rem;">
-            {safe_format_num(st.session_state.mileage_distance)} <span style="font-size:0.8rem;font-weight:400;color:#555;">公里 (Distance)</span>
-          </td>
-        </tr>
-        <tr style="border-bottom:1px solid #e0e0e0;">
-          <td style="padding:8px 0;font-weight:600;color:#333;">2. Tolls/Road Charges/ Parking</td>
-          <td style="text-align:right;padding:8px 0;font-weight:700;color:#1F4E79;font-size:1.15rem;">
-            TWD {safe_format_num(st.session_state.tolls_parking_amount)} <span style="font-size:0.8rem;font-weight:400;color:#555;">(Amount)</span>
-          </td>
-        </tr>
-        <tr>
-          <td style="padding:8px 0;font-weight:600;color:#333;">3. Fuel</td>
-          <td style="text-align:right;padding:8px 0;">
-            <span style="font-weight:700;color:#333;font-size:1.15rem;">TWD {safe_format_num(st.session_state.fuel_amount)}</span> <span style="font-size:0.8rem;color:#555;">(Amount)</span><br>
-            <span style="font-weight:700;color:#D35400;font-size:1.1rem;">TWD {safe_format_num(st.session_state.fuel_tax)}</span> <span style="font-size:0.8rem;color:#555;">(Tax Amount)</span>
-          </td>
-        </tr>
-      </table>
-    </div>
-    """, unsafe_allow_html=True)
+
+    TELECOM_MAX = 1200  # 電信費補助上限（公司調整時只改這一行）
+
+    _km = int(st.session_state.mileage_distance or 0)
+    _mileage_amt = _km * 7
+    _tolls = int(st.session_state.tolls_parking_amount or 0)
+    _fuel = int(st.session_state.fuel_amount or 0)
+    _tax = int(st.session_state.fuel_tax or 0)
+
+    def _val(html):
+        return f"<div style='text-align:right'>{html}</div>"
+
+    c1, c2 = st.columns([3, 2])
+    c1.markdown("**1. Personal Car Mileage**")
+    c2.markdown(_val(
+        f"<span style='color:#C00000;font-weight:700;font-size:1.15rem'>{_km:,}</span> 公里<br>"
+        f"<span style='font-size:.85rem;color:#555'>金額 TWD {_mileage_amt:,}</span>"), unsafe_allow_html=True)
+
+    c1, c2 = st.columns([3, 2])
+    c1.markdown("**2. Tolls/Road Charges/ Parking**")
+    c2.markdown(_val(
+        f"<span style='color:#1F4E79;font-weight:700;font-size:1.15rem'>TWD {_tolls:,}</span>"), unsafe_allow_html=True)
+
+    c1, c2 = st.columns([3, 2])
+    c1.markdown(f"**3. Mobile/Cellular Phone**<br><span style='font-size:.8rem;color:#888'>上限 {TELECOM_MAX:,}</span>", unsafe_allow_html=True)
+    telecom = c2.number_input("電信費", min_value=0, max_value=TELECOM_MAX, step=1,
+                              key="telecom_amount", label_visibility="collapsed")
+
+    c1, c2 = st.columns([3, 2])
+    c1.markdown("**4. Fuel**")
+    c2.markdown(_val(
+        f"<span style='font-weight:700;font-size:1.15rem'>TWD {_fuel:,}</span> <span style='font-size:.8rem;color:#555'>(Amount)</span><br>"
+        f"<span style='color:#D35400;font-weight:700'>TWD {_tax:,}</span> <span style='font-size:.8rem;color:#555'>(Tax Amount)</span>"), unsafe_allow_html=True)
+
+    _grand = _mileage_amt + _tolls + int(telecom) + _fuel
+    st.markdown(
+        f"<div style='background:#E2EFDA;border-left:5px solid #2E7D32;padding:10px 14px;border-radius:6px;margin:.6rem 0 1.5rem 0;"
+        f"display:flex;justify-content:space-between;align-items:center;'>"
+        f"<b>加總金額（對照 Concur Total）</b>"
+        f"<span style='font-weight:700;font-size:1.3rem;color:#1F4E79'>TWD {_grand:,}</span></div>",
+        unsafe_allow_html=True)
 
     st.markdown('<div class="section-title">⛽ 加油費計算</div>', unsafe_allow_html=True)
 
