@@ -274,6 +274,50 @@ def parse_fuel_pdf_totals(pdf_bytes):
     return final
 
 
+def parse_fuel_pdf_by_qr(pdf_bytes):
+    """
+    解碼電子發票左側 QR（內含銷售額與總計的 16 進位值），不依賴 OCR。
+    回傳 [(發票號碼, 日期, 總計, 稅額), ...]，依日期排序；無法解碼時回傳 []。
+    """
+    if not PYZBAR_AVAILABLE:
+        return []
+
+    # 1. 取出 PDF 內嵌的原始圖片（fitz 優先，pypdf 備援）
+    images = []
+    try:
+        if FITZ_AVAILABLE:
+            doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+            for page in doc:
+                for img in page.get_images(full=True):
+                    images.append(Image.open(io.BytesIO(doc.extract_image(img[0])["image"])))
+            doc.close()
+        elif PYPDF_AVAILABLE:
+            for page in PdfReader(io.BytesIO(pdf_bytes)).pages:
+                for img in page.images:
+                    images.append(Image.open(io.BytesIO(img.data)))
+    except Exception:
+        return []
+
+    # 2. 灰階後以 1.0 / 1.5 / 2.0 倍各掃一次，只收發票格式的 QR，發票號碼去重
+    found = {}
+    for im in images:
+        g = im.convert("L")
+        for s in (1.0, 1.5, 2.0):
+            gg = g if s == 1.0 else g.resize((int(g.width * s), int(g.height * s)), Image.BICUBIC)
+            for z in decode_qrcode(gg):
+                try:
+                    d = z.data.decode("utf-8", "ignore")
+                    if len(d) < 37 or not d[:2].isalpha():
+                        continue
+                    sales, total = int(d[21:29], 16), int(d[29:37], 16)
+                    roc = d[10:17]
+                    date = f"{int(roc[:3]) + 1911}/{roc[3:5]}/{roc[5:7]}"
+                    found[d[:10]] = (d[:10], date, total, total - sales)
+                except Exception:
+                    continue
+    return sorted(found.values(), key=lambda r: (r[1], r[0]))
+
+
 def parse_toll_from_pdf(pdf_bytes):
     toll_map = {}
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
@@ -974,20 +1018,40 @@ with col_fuel:
         if st.button("🔍 自動解析發票金額", key="parse_fuel"):
             with st.spinner("解析中..."):
                 fuel_pdf_file.seek(0)
-                parsed = parse_fuel_pdf_totals(fuel_pdf_file.read())
+                fuel_raw = fuel_pdf_file.read()
+                qr_rows = parse_fuel_pdf_by_qr(fuel_raw)
+                if qr_rows:
+                    parsed = [r[2] for r in qr_rows]
+                    parsed_tax = [r[3] for r in qr_rows]
+                else:
+                    parsed = parse_fuel_pdf_totals(fuel_raw)
+                    parsed_tax = None
             if parsed:
                 for i, total in enumerate(parsed[:10], 1):
                     st.session_state[f"inv_t{i}"] = total
-                    sales = round(total / 1.05)
-                    st.session_state[f"inv_x{i}"] = round(sales * 0.05)
+                    if parsed_tax is not None:
+                        st.session_state[f"inv_x{i}"] = parsed_tax[i - 1]
+                    else:
+                        sales = round(total / 1.05)
+                        st.session_state[f"inv_x{i}"] = round(sales * 0.05)
                 for i in range(len(parsed[:10]) + 1, 11):
                     st.session_state[f"inv_t{i}"] = 0
                     st.session_state[f"inv_x{i}"] = 0
                 over = "（超過10張，請分批上傳）" if len(parsed) > 10 else ""
-                st.markdown(f'<div class="success-box">✅ 解析到 <b>{len(parsed)}</b> 筆發票：{parsed[:10]} {over}</div>', unsafe_allow_html=True)
+                if qr_rows:
+                    detail = "<br>".join(f"{r[1]}　{r[0]}　{r[2]:,}（稅 {r[3]:,}）" for r in qr_rows[:10])
+                    st.session_state["fuel_parse_msg"] = (
+                        f'<div class="success-box">✅ QR 解析到 <b>{len(qr_rows)}</b> 張發票，請對照實體張數 {over}<br>{detail}</div>')
+                else:
+                    st.session_state["fuel_parse_msg"] = (
+                        f'<div class="warn-box">⚠️ QR 解析不可用（未安裝 pyzbar / libzbar0 或解碼失敗），已改用文字解析，請務必核對金額。'
+                        f'<br>解析到 <b>{len(parsed)}</b> 筆：{parsed[:10]} {over}</div>')
                 st.rerun()
             else:
                 st.markdown('<div class="warn-box">⚠️ 未自動解析到金額，請手動輸入</div>', unsafe_allow_html=True)
+
+    if st.session_state.get("fuel_parse_msg"):
+        st.markdown(st.session_state["fuel_parse_msg"], unsafe_allow_html=True)
 
     invoice_rows = []
     with st.expander("✍️ 手動微調 10 組發票金額（正常無須開啟）"):
